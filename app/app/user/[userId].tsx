@@ -1,6 +1,6 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
-import { Avatar, Divider, Surface, Text, useTheme } from 'react-native-paper';
+import { Avatar, Chip, Surface, Text, useTheme } from 'react-native-paper';
 import { useLocalSearchParams } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 
@@ -9,7 +9,11 @@ import { adminGroupApi } from '@/api/adminGroup';
 import { penaltiesApi } from '@/api/penalties';
 import { apiFetch } from '@/api/client';
 import { MatchdaySummarySection } from '@/components/MatchdaySummary';
+import { StandingsPredictionSection } from '@/components/StandingsPredictionSection';
+import { CardStatsSection } from '@/components/CardStatsSection';
 import { colors } from '@/config/theme';
+
+type ProfileTab = 'jornadas' | 'elecciones' | 'clasificacion' | 'cartas';
 
 const AVATAR_COLORS = [
   '#1565C0', '#2E7D32', '#6A1B9A', '#AD1457',
@@ -63,6 +67,7 @@ export default function UserProfileScreen() {
   const feats = settings?.enabledFeatures ?? [];
   const hasPichichi = feats.includes('pichichi');
   const hasZamora = feats.includes('zamora');
+  const hasStandings = feats.includes('standings');
 
   // Apuestas del grupo → filtramos por este usuario
   const { data: groupPichichi } = useQuery({
@@ -104,6 +109,20 @@ export default function UserProfileScreen() {
 
   const color = avatarColor(alias ?? '?');
 
+  // Pestañas en vez de apilar todo (jornadas + elecciones + clasificación + cartas haría un
+  // scroll enorme) — solo se incluyen las que tienen sentido según lo que la peña tenga
+  // activado; Jornadas y Cartas siempre están (cada una gestiona su propio estado vacío).
+  const tabs = useMemo(() => {
+    const list: { key: ProfileTab; label: string }[] = [{ key: 'jornadas', label: 'Jornadas' }];
+    if (showBets) list.push({ key: 'elecciones', label: 'Elecciones' });
+    if (hasStandings) list.push({ key: 'clasificacion', label: 'Clasificación' });
+    list.push({ key: 'cartas', label: 'Cartas' });
+    return list;
+  }, [showBets, hasStandings]);
+
+  const [activeTab, setActiveTab] = useState<ProfileTab>('jornadas');
+  const currentTab = tabs.some((t) => t.key === activeTab) ? activeTab : tabs[0].key;
+
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.container}>
       {/* Hero */}
@@ -132,17 +151,22 @@ export default function UserProfileScreen() {
         )}
       </View>
 
-      {groupId && userId && (
-        <MatchdaySummarySection groupId={groupId} userId={userId} season={season} />
-      )}
+      {/* Sub-tabs */}
+      <View style={styles.subTabs}>
+        {tabs.map((t) => (
+          <Chip key={t.key} selected={currentTab === t.key} onPress={() => setActiveTab(t.key)} style={styles.chip}>
+            {t.label}
+          </Chip>
+        ))}
+      </View>
 
-      {/* Apuestas de temporada */}
-      {showBets && (pichichi || zamora) && (
-        <>
-          <Divider style={styles.divider} />
+      <View style={styles.tabContent}>
+        {currentTab === 'jornadas' && groupId && userId && (
+          <MatchdaySummarySection groupId={groupId} userId={userId} season={season} />
+        )}
+
+        {currentTab === 'elecciones' && (
           <View style={styles.betsSection}>
-            <Text variant="titleSmall" style={styles.betsTitle}>Apuestas de temporada</Text>
-
             {hasPichichi && (
               <Surface style={styles.betCard} elevation={1}>
                 <Text variant="labelSmall" style={styles.betLabel}>Pichichi</Text>
@@ -165,8 +189,16 @@ export default function UserProfileScreen() {
               </Surface>
             )}
           </View>
-        </>
-      )}
+        )}
+
+        {currentTab === 'clasificacion' && groupId && userId && (
+          <StandingsPredictionSection groupId={groupId} userId={userId} season={season} />
+        )}
+
+        {currentTab === 'cartas' && groupId && userId && (
+          <CardStatsSection groupId={groupId} userId={userId} season={season} />
+        )}
+      </View>
     </ScrollView>
   );
 }
@@ -188,6 +220,10 @@ const styles = StyleSheet.create({
   debtAmount: { color: colors.debt, fontWeight: '700' },
 
   divider: { marginHorizontal: 20, marginVertical: 20 },
+
+  subTabs: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 20, paddingTop: 20 },
+  chip: {},
+  tabContent: { paddingTop: 16 },
 
   betsSection: { paddingHorizontal: 20, gap: 12 },
   betsTitle: { fontWeight: '700', opacity: 0.7 },

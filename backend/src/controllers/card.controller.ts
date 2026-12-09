@@ -320,3 +320,35 @@ export async function getPressConferenceReveals(req: Request, res: Response): Pr
 
   res.json({ reveals });
 }
+
+// ── Estadísticas de cartas de la temporada (para la vista "Cartas" del perfil) ──────────
+// Trae en bruto todas las cartas repartidas del grupo+temporada (card/user/status) y, de
+// las ya jugadas, a quién apuntó cada una (targetUser, si lo tiene) — y deja que el
+// frontend calcule, para el perfil que se esté viendo: su carta más jugada, a quién le ha
+// lanzado más cartas, y el desglose de cuántas veces le ha tocado cada una (con su % sobre
+// el total). Un único fetch, cacheado por grupo+temporada, sirve para cualquier perfil que
+// se abra, sin pedir nada por usuario.
+export async function getCardStats(req: Request, res: Response): Promise<void> {
+  const groupId = req.params.groupId as string;
+  const { season } = req.query as { season?: string };
+  if (!season) throw new AppError('season es obligatorio', 400);
+
+  await requireGroupMember(groupId, req.user!.id);
+
+  const deals = await CardDeal.find({ group: groupId, season }).select('_id user card status');
+
+  const playedDealIds = deals.filter((d) => d.status === 'played').map((d) => d._id);
+  const cardPlays = await CardPlay.find({ deal: { $in: playedDealIds } }).select('deal targetUser');
+  const targetUserByDeal = new Map(
+    cardPlays.filter((p) => p.targetUser).map((p) => [p.deal.toString(), p.targetUser!.toString()])
+  );
+
+  res.json({
+    deals: deals.map((d) => ({
+      user: d.user.toString(),
+      card: d.card,
+      status: d.status,
+      targetUser: targetUserByDeal.get((d._id as Types.ObjectId).toString()),
+    })),
+  });
+}

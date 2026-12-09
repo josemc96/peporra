@@ -1,6 +1,6 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
-import { Avatar, Button, Divider, Surface, Text, useTheme } from 'react-native-paper';
+import { Avatar, Button, Chip, Divider, Surface, Text, useTheme } from 'react-native-paper';
 import { router } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 
@@ -10,10 +10,13 @@ import { colors } from '@/config/theme';
 import { rankingApi } from '@/api/ranking';
 import { adminGroupApi } from '@/api/adminGroup';
 import { awardPredictionsApi } from '@/api/awardPredictions';
-import { standingsPredictionsApi, StandingsPrediction } from '@/api/standingsPredictions';
 import { penaltiesApi } from '@/api/penalties';
 import { apiFetch } from '@/api/client';
 import { MatchdaySummarySection } from '@/components/MatchdaySummary';
+import { StandingsPredictionSection } from '@/components/StandingsPredictionSection';
+import { CardStatsSection } from '@/components/CardStatsSection';
+
+type ProfileTab = 'jornadas' | 'elecciones' | 'clasificacion' | 'cartas';
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -36,25 +39,6 @@ function StatCard({ value, label }: { value: string | number; label: string }) {
     <Surface style={[styles.statCard, { backgroundColor: theme.colors.surfaceVariant }]} elevation={0}>
       <Text variant="headlineMedium" style={styles.statValue}>{value}</Text>
       <Text variant="labelSmall" style={styles.statLabel}>{label}</Text>
-    </Surface>
-  );
-}
-
-function StandingsCard({ prediction, phase }: { prediction: StandingsPrediction; phase: 'ida' | 'vuelta' }) {
-  const sorted = [...prediction.predictedTable].sort((a, b) => a.position - b.position);
-  return (
-    <Surface style={styles.standingsCard} elevation={1}>
-      <Text variant="labelMedium" style={styles.standingsTitle}>
-        Clasificación — {phase === 'ida' ? 'Vuelta de ida (J19)' : 'Clasificación final (J38)'}
-      </Text>
-      <View style={styles.standingsTable}>
-        {sorted.map((row) => (
-          <View key={row.position} style={styles.standingsRow}>
-            <Text variant="labelMedium" style={styles.standingsPos}>{row.position}</Text>
-            <Text variant="bodySmall" style={styles.standingsTeam} numberOfLines={1}>{row.team}</Text>
-          </View>
-        ))}
-      </View>
     </Surface>
   );
 }
@@ -92,7 +76,6 @@ export default function ProfileScreen() {
   });
 
   const isSeasonLocked = seasonStatus?.locked ?? false;
-  const isVueltaStarted = seasonStatus?.vueltaStarted ?? false;
 
   const feats = settings?.enabledFeatures ?? [];
   const hasPichichi = feats.includes('pichichi');
@@ -110,20 +93,6 @@ export default function ProfileScreen() {
     queryKey: ['my-award-prediction', season, 'zamora'],
     queryFn: () => awardPredictionsApi.get(season, 'zamora'),
     enabled: isSeasonLocked && hasZamora,
-    staleTime: 5 * 60 * 1000,
-  });
-
-  const { data: idaPrediction } = useQuery({
-    queryKey: ['standings-prediction', season, 'ida'],
-    queryFn: () => standingsPredictionsApi.get(season, 'ida'),
-    enabled: isSeasonLocked && hasStandings,
-    staleTime: 5 * 60 * 1000,
-  });
-
-  const { data: vueltaPrediction } = useQuery({
-    queryKey: ['standings-prediction', season, 'vuelta'],
-    queryFn: () => standingsPredictionsApi.get(season, 'vuelta'),
-    enabled: isVueltaStarted && hasStandings,
     staleTime: 5 * 60 * 1000,
   });
 
@@ -146,7 +115,21 @@ export default function ProfileScreen() {
     return debt.find((d) => d.user.id === user.id)?.total ?? 0;
   }, [debt, user]);
 
-  const showBetsSection = isSeasonLocked && !!group && (hasPichichi || hasZamora || hasStandings);
+  const showElecciones = isSeasonLocked && !!group && (hasPichichi || hasZamora);
+
+  // Pestañas en vez de apilar todo (jornadas + elecciones + clasificación + cartas haría un
+  // scroll enorme) — solo se incluyen las que tienen sentido según lo que la peña tenga
+  // activado; Jornadas y Cartas siempre están (cada una gestiona su propio estado vacío).
+  const tabs = useMemo(() => {
+    const list: { key: ProfileTab; label: string }[] = [{ key: 'jornadas', label: 'Jornadas' }];
+    if (showElecciones) list.push({ key: 'elecciones', label: 'Elecciones' });
+    if (hasStandings && group) list.push({ key: 'clasificacion', label: 'Clasificación' });
+    if (group) list.push({ key: 'cartas', label: 'Cartas' });
+    return list;
+  }, [showElecciones, hasStandings, group]);
+
+  const [activeTab, setActiveTab] = useState<ProfileTab>('jornadas');
+  const currentTab = tabs.some((t) => t.key === activeTab) ? activeTab : tabs[0].key;
 
   async function handleLogout() {
     await logout();
@@ -198,48 +181,53 @@ export default function ProfileScreen() {
         </View>
       )}
 
-      {group && user && (
-        <MatchdaySummarySection groupId={groupId} userId={user.id} season={season} />
+      {/* Sub-tabs */}
+      {group && (
+        <View style={styles.subTabs}>
+          {tabs.map((t) => (
+            <Chip key={t.key} selected={currentTab === t.key} onPress={() => setActiveTab(t.key)} style={styles.chip}>
+              {t.label}
+            </Chip>
+          ))}
+        </View>
       )}
 
-      {/* Mis apuestas de temporada */}
-      {showBetsSection && (
-        <>
-          <Divider style={styles.divider} />
-          <View style={styles.betsSection}>
-            <Text variant="titleSmall" style={styles.betsTitle}>Mis apuestas de temporada</Text>
+      {group && user && (
+        <View style={styles.tabContent}>
+          {currentTab === 'jornadas' && (
+            <MatchdaySummarySection groupId={groupId} userId={user.id} season={season} />
+          )}
 
-            {/* Pichichi */}
-            {hasPichichi && (
-              <Surface style={styles.betCard} elevation={1}>
-                <Text variant="labelSmall" style={styles.betLabel}>Pichichi</Text>
-                <Text variant="titleMedium" style={styles.betValue}>
-                  {pichichi?.predictedPlayer ?? <Text style={styles.betEmpty}>Sin predicción</Text>}
-                </Text>
-              </Surface>
-            )}
+          {currentTab === 'elecciones' && (
+            <View style={styles.betsSection}>
+              {hasPichichi && (
+                <Surface style={styles.betCard} elevation={1}>
+                  <Text variant="labelSmall" style={styles.betLabel}>Pichichi</Text>
+                  <Text variant="titleMedium" style={styles.betValue}>
+                    {pichichi?.predictedPlayer ?? <Text style={styles.betEmpty}>Sin predicción</Text>}
+                  </Text>
+                </Surface>
+              )}
 
-            {/* Zamora */}
-            {hasZamora && (
-              <Surface style={styles.betCard} elevation={1}>
-                <Text variant="labelSmall" style={styles.betLabel}>Zamora</Text>
-                <Text variant="titleMedium" style={styles.betValue}>
-                  {zamora?.predictedPlayer ?? <Text style={styles.betEmpty}>Sin predicción</Text>}
-                </Text>
-              </Surface>
-            )}
+              {hasZamora && (
+                <Surface style={styles.betCard} elevation={1}>
+                  <Text variant="labelSmall" style={styles.betLabel}>Zamora</Text>
+                  <Text variant="titleMedium" style={styles.betValue}>
+                    {zamora?.predictedPlayer ?? <Text style={styles.betEmpty}>Sin predicción</Text>}
+                  </Text>
+                </Surface>
+              )}
+            </View>
+          )}
 
-            {/* Clasificación Ida */}
-            {hasStandings && idaPrediction && (
-              <StandingsCard prediction={idaPrediction} phase="ida" />
-            )}
+          {currentTab === 'clasificacion' && (
+            <StandingsPredictionSection groupId={groupId} userId={user.id} season={season} />
+          )}
 
-            {/* Clasificación Vuelta */}
-            {hasStandings && isVueltaStarted && vueltaPrediction && (
-              <StandingsCard prediction={vueltaPrediction} phase="vuelta" />
-            )}
-          </View>
-        </>
+          {currentTab === 'cartas' && (
+            <CardStatsSection groupId={groupId} userId={user.id} season={season} />
+          )}
+        </View>
       )}
 
       <Divider style={styles.divider} />
@@ -289,21 +277,17 @@ const styles = StyleSheet.create({
   statValue: { fontWeight: '700' },
   statLabel: { opacity: 0.55 },
 
+  // Sub-tabs
+  subTabs: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 20, paddingTop: 20 },
+  chip: {},
+  tabContent: { paddingTop: 16 },
+
   // Bets section
   betsSection: { paddingHorizontal: 20, gap: 12 },
-  betsTitle: { fontWeight: '700', opacity: 0.7 },
   betCard: { borderRadius: 10, padding: 14, gap: 4 },
   betLabel: { opacity: 0.5 },
   betValue: { fontWeight: '700' },
   betEmpty: { opacity: 0.4, fontStyle: 'italic', fontWeight: 'normal' },
-
-  // Standings
-  standingsCard: { borderRadius: 10, padding: 14, gap: 8 },
-  standingsTitle: { opacity: 0.6, marginBottom: 4 },
-  standingsTable: { gap: 3 },
-  standingsRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  standingsPos: { width: 24, textAlign: 'right', opacity: 0.5, fontVariant: ['tabular-nums'] },
-  standingsTeam: { flex: 1 },
 
   debtCard: { borderRadius: 12, padding: 16, alignItems: 'center', gap: 4, backgroundColor: colors.errorDim },
   debtLabel: { color: colors.debt, opacity: 0.9 },
