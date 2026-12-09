@@ -13,11 +13,18 @@ import { CardPlay } from '../models/CardPlay';
 import { AppError } from '../utils/AppError';
 import { requireGroupAdmin, requireGroupMember } from '../services/groupAuth.service';
 import { applyMatchdayPenalties } from '../jobs/applyMatchdayPenalties.job';
+import { CardKey } from '../types/enums';
 
 interface CardNote {
   icon: string;
   text: string;
   delta: number | null;
+}
+
+interface MatchCardNote {
+  icon: string;
+  text: string;
+  delta?: number | null;
 }
 
 interface MatchBreakdownEntry {
@@ -32,6 +39,97 @@ interface MatchBreakdownEntry {
   predictedAway: number | null;
   isExact: boolean;
   points: number | null;
+  cardPointsDelta: number | null;
+  cardNotes: MatchCardNote[];
+}
+
+// Pistas de cartas que afectan a un partido concreto (Autobús/Espejo/Roja/Lesión/Doblete/
+// Me la Juego) para el desplegable de cada partido en el ranking de jornada. Solo se anota
+// en la fila de quien de verdad nota el efecto en sus propios puntos: Roja/Lesión solo en
+// el objetivo (a quien la juega no le cambia nada), Autobús/Espejo/Doblete en quien la usa
+// (son auto-buffs). La Mina no genera nota: no afecta a los puntos de quien la juega (solo
+// a quien, sin saberlo, prediga igual que él), y no hay forma de identificar a esa víctima
+// sin re-implementar aquí la detección de aciertos de `applyMatchEffects` en
+// applyCardEffects.job.ts. El efecto numérico neto sobre la puntuación (preCardPoints vs
+// points, ya calculados por ese job) se calcula aparte en getMatchdayRanking, no aquí,
+// porque varias cartas pueden combinarse sobre el mismo usuario (ej. Lesión + Doblete se
+// cancelan) y no tiene sentido partir el delta por carta. Me la Juego es la excepción: no
+// toca PredictionScore, genera su propio CardEffect con un delta ya inequívoco, así que
+// aquí sí se adjunta directamente.
+async function buildMatchCardNotes(
+  groupId: string,
+  season: string,
+  matchdayNum: number,
+  matchIds: Types.ObjectId[],
+  userById: Map<string, { alias: string }>
+): Promise<Map<string, Map<string, MatchCardNote[]>>> {
+  const notesByMatchUser = new Map<string, Map<string, MatchCardNote[]>>();
+  if (matchIds.length === 0) return notesByMatchUser;
+  const aliasOf = (userId: string) => userById.get(userId)?.alias ?? '?';
+  const addNote = (matchId: string, userId: string, note: MatchCardNote) => {
+    if (!notesByMatchUser.has(matchId)) notesByMatchUser.set(matchId, new Map());
+    const byUser = notesByMatchUser.get(matchId)!;
+    if (!byUser.has(userId)) byUser.set(userId, []);
+    byUser.get(userId)!.push(note);
+  };
+
+  const matchCardKeys: CardKey[] = ['el_autobus', 'espejo', 'la_mina', 'la_roja', 'la_lesion', 'el_doblete', 'me_la_juego'];
+  const deals = await CardDeal.find({
+    group: groupId, season, matchday: matchdayNum, card: { $in: matchCardKeys }, status: 'played',
+  }).select('_id card user');
+  if (deals.length === 0) return notesByMatchUser;
+
+  const dealById = new Map(deals.map((d) => [(d._id as Types.ObjectId).toString(), d]));
+  const plays = await CardPlay.find({
+    deal: { $in: deals.map((d) => d._id) },
+    targetMatch: { $in: matchIds },
+  }).select('deal targetUser targetMatch');
+
+  const melaJuegoEffects = await CardEffect.find({ group: groupId, season, matchday: matchdayNum, card: 'me_la_juego' });
+  const melaJuegoByUserMatch = new Map(
+    melaJuegoEffects.filter((e) => e.sourceMatch).map((e) => [`${e.user.toString()}|${e.sourceMatch!.toString()}`, e.points])
+  );
+
+  for (const play of plays) {
+    const deal = dealById.get(play.deal.toString());
+    if (!deal || !play.targetMatch) continue;
+    const matchId = play.targetMatch.toString();
+    const ownerId = deal.user.toString();
+
+    switch (deal.card) {
+      case 'el_autobus':
+        addNote(matchId, ownerId, { icon: '🚌', text: 'Jugó El Autobús (inmune, mín. 1 pt)' });
+        break;
+      case 'espejo':
+        addNote(matchId, ownerId, { icon: '🪞', text: 'Jugó Espejo (protegido, devuelve el golpe)' });
+        break;
+      case 'el_doblete':
+        addNote(matchId, ownerId, { icon: '✌️', text: 'Jugó El Doblete (x2 en este partido)' });
+        break;
+      case 'la_roja':
+        // Solo se anota en quien de verdad sufre el efecto (el objetivo) — a quien la juega
+        // no le cambia ni un punto su propia predicción, así que mostrarlo en su fila es
+        // ruido sin información real.
+        if (play.targetUser) {
+          const targetId = play.targetUser.toString();
+          addNote(matchId, targetId, { icon: '🟥', text: `Le jugó La Roja ${aliasOf(ownerId)}` });
+        }
+        break;
+      case 'la_lesion':
+        if (play.targetUser) {
+          const targetId = play.targetUser.toString();
+          addNote(matchId, targetId, { icon: '🤕', text: `Le jugó La Lesión ${aliasOf(ownerId)}` });
+        }
+        break;
+      case 'me_la_juego': {
+        const pts = melaJuegoByUserMatch.get(`${ownerId}|${matchId}`);
+        addNote(matchId, ownerId, { icon: '🎲', text: 'Se la jugó en este partido', delta: pts ?? null });
+        break;
+      }
+    }
+  }
+
+  return notesByMatchUser;
 }
 
 // Pistas de Reto/La Afición/Dupla para el ranking de jornada: quién ha participado en cada
@@ -191,6 +289,9 @@ export async function getMatchdayRanking(req: Request, res: Response): Promise<v
   const exactScores = new Map<string, number>(memberIds.map((id) => [id, 0]));
   const matchesByUser = new Map<string, MatchBreakdownEntry[]>(memberIds.map((id) => [id, []]));
 
+  const users = await User.find({ _id: { $in: memberIds } }).select('alias email');
+  const userById = new Map(users.map((u) => [(u._id as Types.ObjectId).toString(), u]));
+
   if (matchIds.length) {
     const predictions = await Prediction.find({ match: { $in: matchIds }, group: groupId }).select('_id user predictedHome predictedAway match');
     const predUserMap = new Map(predictions.map((p) => [p._id.toString(), p.user.toString()]));
@@ -198,8 +299,11 @@ export async function getMatchdayRanking(req: Request, res: Response): Promise<v
     const scores = await PredictionScore.find({
       group: groupId,
       prediction: { $in: predictions.map((p) => p._id) },
-    }).select('prediction points');
+    }).select('prediction points preCardPoints');
     const scoreByPrediction = new Map(scores.map((s) => [s.prediction.toString(), s.points]));
+    const preCardByPrediction = new Map(scores.map((s) => [s.prediction.toString(), s.preCardPoints]));
+
+    const matchCardNotesByMatchUser = await buildMatchCardNotes(groupId, season, matchdayNum, matchIds, userById);
 
     for (const score of scores) {
       const userId = predUserMap.get(score.prediction.toString());
@@ -234,7 +338,10 @@ export async function getMatchdayRanking(req: Request, res: Response): Promise<v
         // ver con quién empatas o copiar el resultado de un rival mirando el ranking.
         const reveal = isFinished || userId === viewerId;
         const pred = predByUserMatch.get(`${userId}|${matchId}`);
-        const points = pred ? scoreByPrediction.get((pred._id as Types.ObjectId).toString()) : undefined;
+        const predId = pred ? (pred._id as Types.ObjectId).toString() : undefined;
+        const points = predId ? scoreByPrediction.get(predId) : undefined;
+        const preCardPoints = predId ? preCardByPrediction.get(predId) : undefined;
+        const cardNotes = matchCardNotesByMatchUser.get(matchId)?.get(userId) ?? [];
         matchesByUser.get(userId)!.push({
           matchId,
           homeTeam: match.homeTeam,
@@ -247,6 +354,8 @@ export async function getMatchdayRanking(req: Request, res: Response): Promise<v
           predictedAway: reveal ? (pred?.predictedAway ?? null) : null,
           isExact: !!(isFinished && pred && pred.predictedHome === match.homeScore && pred.predictedAway === match.awayScore),
           points: isFinished ? (points ?? null) : null,
+          cardPointsDelta: isFinished && points != null && preCardPoints != null ? points - preCardPoints : null,
+          cardNotes,
         });
       }
     }
@@ -265,10 +374,16 @@ export async function getMatchdayRanking(req: Request, res: Response): Promise<v
   const matchdayPenalties = await MatchdayPenalty.find({ group: groupId, season, matchday: matchdayNum });
   const debtByUser = new Map(matchdayPenalties.map((p) => [p.user.toString(), p.amount]));
 
-  const users = await User.find({ _id: { $in: memberIds } }).select('alias email');
-  const userById = new Map(users.map((u) => [(u._id as Types.ObjectId).toString(), u]));
-
   const cardNotesByUser = await buildCardNotes(groupId, season, matchdayNum, userById);
+
+  // Qué carta tenía cada uno esa jornada (repartida o no, jugada o no) — solo tiene sentido
+  // enseñarlo una vez la jornada ha terminado del todo, para no filtrar info de cartas
+  // "pending" que todavía se podrían jugar sobre partidos en marcha.
+  const matchdayComplete = matches.length > 0 && matches.every((m) => m.status === 'finished');
+  const cardDeals = matchdayComplete
+    ? await CardDeal.find({ group: groupId, season, matchday: matchdayNum, user: { $in: memberIds } }).select('user card status')
+    : [];
+  const dealtCardByUser = new Map(cardDeals.map((d) => [d.user.toString(), { card: d.card, status: d.status }]));
 
   const ranking = Array.from(totals.entries())
     .filter(([userId]) => userById.has(userId))
@@ -279,10 +394,11 @@ export async function getMatchdayRanking(req: Request, res: Response): Promise<v
       debt: debtByUser.get(userId) ?? 0,
       cardNotes: cardNotesByUser.get(userId) ?? [],
       matches: matchesByUser.get(userId) ?? [],
+      dealtCard: dealtCardByUser.get(userId) ?? null,
     }))
     .sort((a, b) => b.points !== a.points ? b.points - a.points : b.exactScores - a.exactScores);
 
-  res.json({ ranking, matchday: matchdayNum, season });
+  res.json({ ranking, matchday: matchdayNum, season, matchdayComplete });
 }
 
 export async function getGroupDebt(req: Request, res: Response): Promise<void> {

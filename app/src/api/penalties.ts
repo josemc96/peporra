@@ -1,4 +1,5 @@
 import { apiFetch } from './client';
+import { CardKey } from './cards';
 
 export interface PenaltyEntry {
   position: number;
@@ -20,6 +21,12 @@ export interface CardNote {
   delta: number | null;
 }
 
+export interface MatchCardNote {
+  icon: string;
+  text: string;
+  delta?: number | null;
+}
+
 export interface MatchBreakdown {
   matchId: string;
   homeTeam: string;
@@ -32,6 +39,13 @@ export interface MatchBreakdown {
   predictedAway: number | null;
   isExact: boolean;
   points: number | null;
+  cardPointsDelta: number | null;
+  cardNotes: MatchCardNote[];
+}
+
+export interface DealtCard {
+  card: CardKey;
+  status: 'locked' | 'pending' | 'played' | 'expired';
 }
 
 export interface RankingEntry {
@@ -41,6 +55,7 @@ export interface RankingEntry {
   debt: number;
   cardNotes: CardNote[];
   matches: MatchBreakdown[];
+  dealtCard: DealtCard | null;
 }
 
 export interface DebtEntry {
@@ -70,7 +85,7 @@ export const penaltiesApi = {
     }),
 
   getMatchdayRanking: (groupId: string, season: string, matchday: number) =>
-    apiFetch<{ ranking: RankingEntry[]; matchday: number }>(
+    apiFetch<{ ranking: RankingEntry[]; matchday: number; matchdayComplete: boolean }>(
       `/groups/${groupId}/penalties/matchday?season=${encodeURIComponent(season)}&matchday=${matchday}`
     ),
 

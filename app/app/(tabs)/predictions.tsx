@@ -608,6 +608,7 @@ export default function PredictionsTab() {
                 cardNotes={matchdayRankingMap.get(item.user.id)?.cardNotes}
                 matches={matchdayRankingMap.get(item.user.id)?.matches}
                 myMatches={matchdayRankingMap.get(user?.id ?? '')?.matches}
+                dealtCard={matchdayRankingMap.get(item.user.id)?.dealtCard}
                 onPress={() => router.push({
                   pathname: '/user/[userId]' as never,
                   params: {

@@ -3,7 +3,8 @@ import { Image, Pressable, StyleSheet, View } from 'react-native';
 import { Avatar, IconButton, Surface, Text } from 'react-native-paper';
 
 import { colors } from '@/config/theme';
-import { CardNote, MatchBreakdown } from '@/api/penalties';
+import { CardNote, DealtCard, MatchBreakdown, MatchCardNote } from '@/api/penalties';
+import { CARD_EMOJI, CARD_LABELS } from '@/api/cards';
 
 const MEDAL_COLORS = ['#FFBE0B', '#C0C0C0', '#CD7F32'];
 const DEBT_BORDER_COLOR = '#EF4444';
@@ -21,6 +22,32 @@ function sign(home: number, away: number): number {
 function isSignCorrect(m: MatchBreakdown): boolean {
   if (m.homeScore == null || m.awayScore == null || m.predictedHome == null || m.predictedAway == null) return false;
   return sign(m.predictedHome, m.predictedAway) === sign(m.homeScore, m.awayScore);
+}
+
+// Quién jugó/sufrió qué carta en este partido concreto (Autobús, Espejo, Mina, Roja,
+// Lesión, Doblete, Me la Juego), con el efecto neto en puntos de ese partido (positivo o
+// negativo) cuando lo hay — para distinguir entre "perdió puntos por la jugada normal" y
+// "perdió/ganó puntos por una carta suya o de otro jugador".
+function MatchCardEffect({ notes, delta }: { notes: MatchCardNote[]; delta: number | null }) {
+  if (notes.length === 0) return null;
+  return (
+    <View style={styles.matchCardNotes}>
+      {notes.map((note, i) => (
+        <Text key={i} variant="labelSmall" numberOfLines={1} style={styles.matchCardNoteText}>
+          {note.icon} {note.text}
+          {note.delta != null ? ` (${note.delta > 0 ? '+' : ''}${note.delta} pts)` : ''}
+        </Text>
+      ))}
+      {delta != null && delta !== 0 && (
+        <Text
+          variant="labelSmall"
+          style={[styles.matchCardNoteText, delta > 0 ? styles.cardNoteUp : styles.cardNoteDown]}
+        >
+          Efecto neto de cartas: {delta > 0 ? '+' : ''}{delta} pts
+        </Text>
+      )}
+    </View>
+  );
 }
 
 // Un partido del desplegable de aciertos/fallos — la predicción del jugador seleccionado,
@@ -55,12 +82,16 @@ function MatchBreakdownRow({
         {match.points != null ? ` (${match.points > 0 ? '+' : ''}${match.points} pts)` : ''}
         <Text style={styles.breakdownRunning}> · {running} pts</Text>
       </Text>
+      <MatchCardEffect notes={match.cardNotes ?? []} delta={match.cardPointsDelta} />
       {mine && (
-        <Text variant="labelSmall" style={[styles.breakdownPred, styles.breakdownMine, finished && (mineHit ? styles.breakdownHit : styles.breakdownMiss)]}>
-          {finished ? (mineHit ? '✓' : '✗') : '·'} Tú: {scoreLabel(mine.predictedHome, mine.predictedAway)}
-          {mine.points != null ? ` (${mine.points > 0 ? '+' : ''}${mine.points} pts)` : ''}
-          <Text style={styles.breakdownRunning}> · {myRunning} pts</Text>
-        </Text>
+        <>
+          <Text variant="labelSmall" style={[styles.breakdownPred, styles.breakdownMine, finished && (mineHit ? styles.breakdownHit : styles.breakdownMiss)]}>
+            {finished ? (mineHit ? '✓' : '✗') : '·'} Tú: {scoreLabel(mine.predictedHome, mine.predictedAway)}
+            {mine.points != null ? ` (${mine.points > 0 ? '+' : ''}${mine.points} pts)` : ''}
+            <Text style={styles.breakdownRunning}> · {myRunning} pts</Text>
+          </Text>
+          <MatchCardEffect notes={mine.cardNotes ?? []} delta={mine.cardPointsDelta} />
+        </>
       )}
     </View>
   );
@@ -74,13 +105,13 @@ export function PlayerRow({
   alias, isMe, position, exactScores,
   rankingView, matchday,
   seasonPoints, matchdayPoints, seasonDebt, matchdayDebt,
-  cardNotes, matches, myMatches,
+  cardNotes, matches, myMatches, dealtCard,
   onPress, onKick,
 }: {
   alias: string; isMe: boolean; position: number; exactScores: number;
   rankingView: 'matchday' | 'season'; matchday: number;
   seasonPoints: number; matchdayPoints: number; seasonDebt: number; matchdayDebt: number;
-  cardNotes?: CardNote[]; matches?: MatchBreakdown[]; myMatches?: MatchBreakdown[];
+  cardNotes?: CardNote[]; matches?: MatchBreakdown[]; myMatches?: MatchBreakdown[]; dealtCard?: DealtCard | null;
   onPress: () => void; onKick?: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -214,6 +245,12 @@ export function PlayerRow({
             );
           });
         })()}
+        {dealtCard && (
+          <Text variant="labelSmall" style={styles.dealtCardText}>
+            {CARD_EMOJI[dealtCard.card]} Carta de la jornada: {CARD_LABELS[dealtCard.card]}
+            {dealtCard.status === 'expired' ? ' (no jugada)' : ''}
+          </Text>
+        )}
       </View>
     )}
     </View>
@@ -257,6 +294,9 @@ const styles = StyleSheet.create({
   breakdownRunning: { opacity: 0.5, fontWeight: '400' },
   breakdownHit: { color: '#22C55E', opacity: 1 },
   breakdownMiss: { color: '#EF4444', opacity: 1 },
+  matchCardNotes: { marginLeft: 12, gap: 1 },
+  matchCardNoteText: { opacity: 0.65 },
+  dealtCardText: { opacity: 0.6, marginTop: 6, fontStyle: 'italic' },
   pointsPrimary: { fontWeight: '700' },
   pointsSecondary: { opacity: 0.45, marginBottom: 2 },
   debtPrimary: { color: colors.debt, fontWeight: '700' },
