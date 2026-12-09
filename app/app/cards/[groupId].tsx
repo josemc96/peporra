@@ -13,7 +13,7 @@ import {
 import { useLocalSearchParams } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { cardsApi, CardKey, CARD_LABELS, CARD_DESCRIPTIONS, CARD_EMOJI, CardDeal } from '@/api/cards';
+import { cardsApi, CardKey, CARD_LABELS, CARD_DESCRIPTIONS, CARD_EMOJI, CardDeal, CardPlay } from '@/api/cards';
 import { predictionsApi, Match } from '@/api/predictions';
 import { groupsApi, GroupMember } from '@/api/groups';
 import { ApiError } from '@/api/client';
@@ -25,6 +25,32 @@ const NEEDS_MATCH: CardKey[] = ['la_mina', 'el_autobus', 'el_doblete', 'la_roja'
 const NEEDS_RIVAL: CardKey[] = ['la_roja', 'la_lesion', 'rueda_prensa', 'la_aficion', 'borracho', 'reto'];
 // Cards that need a finished match
 const NEEDS_FINISHED_MATCH: CardKey[] = [];
+
+// Describe dónde/a quién se jugó una carta, en vez de un genérico "carta jugada" — se usa
+// tanto en el mensaje de éxito justo al jugarla como en la nota persistente al volver a
+// entrar en la pantalla ("ya jugaste esta carta").
+function formatPlayLocation(params: {
+  card: CardKey;
+  matchLabel?: string | null;
+  rivalAlias?: string | null;
+  secondAlias?: string | null;
+  amount?: number | null;
+}): string | null {
+  const { card, matchLabel, rivalAlias, secondAlias, amount } = params;
+  if (card === 'dupla') {
+    return rivalAlias && secondAlias ? `Entre ${rivalAlias} y ${secondAlias}` : null;
+  }
+  const parts: string[] = [];
+  if (matchLabel) parts.push(matchLabel);
+  if (rivalAlias) {
+    if (card === 'la_aficion') parts.push(`Apoyando a ${rivalAlias}`);
+    else if (card === 'reto') parts.push(`Retando a ${rivalAlias}${amount != null ? ` por ${amount} pts` : ''}`);
+    else parts.push(`A ${rivalAlias}`);
+  } else if (card === 'me_la_juego' && amount != null) {
+    parts.push(`Apostando ${amount} pts`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
 
 // ── Match picker list ───────────────────────────────────────────────────────
 
@@ -113,30 +139,32 @@ export default function CardPlayScreen() {
   });
 
   const deal = dealData?.deal ?? null;
+  const play = dealData?.play ?? null;
   const card = deal?.card ?? null;
 
   const needsMatch = card ? NEEDS_MATCH.includes(card) : false;
   const needsRival = card ? NEEDS_RIVAL.includes(card) : false;
   const needsFinished = card ? NEEDS_FINISHED_MATCH.includes(card) : false;
 
-  const { data: matchesData } = useQuery({
-    queryKey: ['matches', season, matchdayNum],
+  // Sin filtrar por fecha/estado — hace falta tanto para elegir partido (mientras la carta
+  // sigue pendiente) como para resolver en qué partido se jugó ya una carta (puede haber
+  // empezado o terminado para cuando se vuelve a esta pantalla).
+  const { data: matchdayMatchesData } = useQuery({
+    queryKey: ['matches-matchday', season, matchdayNum],
     queryFn: () => predictionsApi.listMatches(season).then((ms) =>
-      ms.filter((m) =>
-        m.competition === 'la_liga' && m.matchday === matchdayNum &&
-        (needsFinished ? m.status === 'finished' : new Date() < new Date(m.startTime))
-      )
+      ms.filter((m) => m.competition === 'la_liga' && m.matchday === matchdayNum)
     ),
-    enabled: !!season && needsMatch && deal?.status === 'pending',
+    enabled: !!season && needsMatch,
   });
-  const availableMatches = matchesData ?? [];
+  const matchdayMatches = matchdayMatchesData ?? [];
+  const availableMatches = matchdayMatches.filter((m) =>
+    needsFinished ? m.status === 'finished' : new Date() < new Date(m.startTime)
+  );
 
   const { data: groupData } = useQuery({
     queryKey: ['group-detail', groupId],
     queryFn: () => groupsApi.get(groupId),
-    enabled: !!groupId && !!deal && (
-      (needsRival || card === 'mimo' || card === 'dupla') && deal.status === 'pending' || !!deal.mimicked
-    ),
+    enabled: !!groupId && !!deal && (needsRival || card === 'mimo' || card === 'dupla' || !!deal.mimicked),
   });
 
   const { data: cardConfig } = useQuery({
@@ -194,7 +222,12 @@ export default function CardPlayScreen() {
       return cardsApi.playCard(groupId, body);
     },
     onSuccess: () => {
-      setSuccessMsg('Carta jugada con éxito');
+      const matchLabel = selectedMatch ? `${selectedMatch.homeTeam} vs ${selectedMatch.awayTeam}` : null;
+      const rivalAlias = selectedRivalId ? (groupData?.members.find((m) => m._id === selectedRivalId)?.alias ?? null) : null;
+      const secondAlias = selectedSecondUserId ? (groupData?.members.find((m) => m._id === selectedSecondUserId)?.alias ?? null) : null;
+      const amount = card === 'me_la_juego' ? parseInt(betAmount, 10) : card === 'reto' ? retoAmount : null;
+      const location = card ? formatPlayLocation({ card, matchLabel, rivalAlias, secondAlias, amount }) : null;
+      setSuccessMsg(location ? `Carta jugada: ${location}` : 'Carta jugada con éxito');
       setErrorMsg(null);
       qc.invalidateQueries({ queryKey: ['my-deal', groupId, season, matchday] });
     },
@@ -229,6 +262,24 @@ export default function CardPlayScreen() {
   const mimicSourceAlias = deal?.mimicSource
     ? groupData?.members.find((m) => m._id === deal.mimicSource)?.alias
     : undefined;
+
+  // Dónde se jugó ya esta carta (para la nota persistente al volver a entrar) — se resuelve
+  // a partir del CardPlay guardado, no del estado local del formulario (que se pierde al
+  // salir de la pantalla).
+  const playedMatch = play?.targetMatch ? matchdayMatches.find((m) => m._id === play.targetMatch) : undefined;
+  const playedRivalAlias = play?.targetUser ? groupData?.members.find((m) => m._id === play.targetUser)?.alias ?? null : null;
+  const playedSecondAlias = play?.params?.secondUserId
+    ? groupData?.members.find((m) => m._id === play.params?.secondUserId)?.alias ?? null
+    : null;
+  const playedLocation = card && play
+    ? formatPlayLocation({
+        card,
+        matchLabel: playedMatch ? `${playedMatch.homeTeam} vs ${playedMatch.awayTeam}` : null,
+        rivalAlias: playedRivalAlias,
+        secondAlias: playedSecondAlias,
+        amount: play.params?.amount ?? null,
+      })
+    : null;
 
   if (dealLoading) {
     return (
@@ -322,6 +373,7 @@ export default function CardPlayScreen() {
       {deal.status === 'played' && (
         <Text variant="bodyMedium" style={styles.playedNote}>
           Ya jugaste esta carta para la jornada {matchdayNum}.
+          {playedLocation ? ` ${playedLocation}` : ''}
         </Text>
       )}
       {deal.status === 'expired' && (
