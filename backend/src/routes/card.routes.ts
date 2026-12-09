@@ -4,7 +4,7 @@ import {
   getCardConfig, updateCardConfig,
   getMyDeal, getAllDeals, triggerDeal,
   redealUser, redealAll, resetDeal, unlockCard,
-  recalculateCardEffects, getPressConferenceReveals,
+  recalculateCardEffects, getPressConferenceReveals, getCardStats,
 } from '../controllers/card.controller';
 import {
   playCard, getActiveCardPlays, getMySpyResults, revealMimic,
@@ -40,5 +40,6 @@ router.post('/play',           playCard);
 router.get('/active',          getActiveCardPlays);
 router.get('/press-reveals',   getPressConferenceReveals);
 router.get('/spy-results',     getMySpyResults);
+router.get('/stats',           getCardStats);
 
 export default router;

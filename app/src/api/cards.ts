@@ -172,4 +172,9 @@ export const cardsApi = {
     results: Record<string, { alias: string; predictedHome: number; predictedAway: number }[]>;
   }> =>
     apiFetch(`${base(groupId)}/spy-results?season=${encodeURIComponent(season)}`),
+
+  getCardStats: (groupId: string, season: string): Promise<{
+    deals: { user: string; card: CardKey; status: CardDealStatus; targetUser?: string }[];
+  }> =>
+    apiFetch(`${base(groupId)}/stats?season=${encodeURIComponent(season)}`),
 };
