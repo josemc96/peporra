@@ -234,6 +234,7 @@ export default function GroupTab() {
         cardNotes={matchdayEntry?.cardNotes}
         matches={matchdayEntry?.matches}
         myMatches={matchdayMap.get(user?.id ?? '')?.matches}
+        myCardNotes={matchdayMap.get(user?.id ?? '')?.cardNotes}
         dealtCard={matchdayEntry?.dealtCard}
         onPress={goToProfile}
         onKick={canKick ? () => setKickTarget({ id: item.user.id, alias: item.user.alias }) : undefined}

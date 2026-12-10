@@ -50,6 +50,31 @@ function MatchCardEffect({ notes, delta }: { notes: MatchCardNote[]; delta: numb
   );
 }
 
+// Cartas de toda la jornada que no están atadas a un partido concreto (Reto/Dupla/La
+// Afición) — se resuelven solo cuando la jornada entera termina, así que se añaden al
+// final del desplegable, no en mitad de la secuencia de partidos.
+function JornadaCardsRow({
+  delta, running, myDelta, myRunning, showMine,
+}: {
+  delta: number; running: number; myDelta?: number; myRunning?: number; showMine: boolean;
+}) {
+  return (
+    <View style={styles.breakdownMatch}>
+      <Text variant="labelSmall" style={styles.jornadaCardsTitle}>🃏 Cartas de la jornada (Reto/Dupla/Afición)</Text>
+      <Text variant="labelSmall" style={[styles.breakdownPred, delta > 0 ? styles.breakdownHit : delta < 0 ? styles.breakdownMiss : undefined]}>
+        {delta > 0 ? '+' : ''}{delta} pts
+        <Text style={styles.breakdownRunning}> · {running} pts</Text>
+      </Text>
+      {showMine && (
+        <Text variant="labelSmall" style={[styles.breakdownPred, styles.breakdownMine, (myDelta ?? 0) > 0 ? styles.breakdownHit : (myDelta ?? 0) < 0 ? styles.breakdownMiss : undefined]}>
+          Tú: {(myDelta ?? 0) > 0 ? '+' : ''}{myDelta ?? 0} pts
+          <Text style={styles.breakdownRunning}> · {myRunning} pts</Text>
+        </Text>
+      )}
+    </View>
+  );
+}
+
 // Un partido del desplegable de aciertos/fallos — la predicción del jugador seleccionado,
 // y debajo (si no eres tú mismo) la tuya propia para el mismo partido, para comparar.
 // `running`/`myRunning` es la puntuación acumulada de la jornada justo al terminar este
@@ -105,13 +130,13 @@ export function PlayerRow({
   alias, isMe, position, exactScores,
   rankingView, matchday,
   seasonPoints, matchdayPoints, seasonDebt, matchdayDebt,
-  cardNotes, matches, myMatches, dealtCard,
+  cardNotes, matches, myMatches, myCardNotes, dealtCard,
   onPress, onKick,
 }: {
   alias: string; isMe: boolean; position: number; exactScores: number;
   rankingView: 'matchday' | 'season'; matchday: number;
   seasonPoints: number; matchdayPoints: number; seasonDebt: number; matchdayDebt: number;
-  cardNotes?: CardNote[]; matches?: MatchBreakdown[]; myMatches?: MatchBreakdown[]; dealtCard?: DealtCard | null;
+  cardNotes?: CardNote[]; matches?: MatchBreakdown[]; myMatches?: MatchBreakdown[]; myCardNotes?: CardNote[]; dealtCard?: DealtCard | null;
   onPress: () => void; onKick?: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -230,10 +255,13 @@ export function PlayerRow({
         {(() => {
           let runningTarget = 0;
           let runningMine = 0;
-          return matches!.map((m) => {
+          const rows = matches!.map((m) => {
             const mine = !isMe ? myMatchById.get(m.matchId) : undefined;
-            runningTarget += m.points ?? 0;
-            if (mine) runningMine += mine.points ?? 0;
+            // El efecto neto de las cartas de este partido (p.ej. Me la Juego) ya forma
+            // parte del total de la jornada, pero no de `m.points` — se suma aparte para
+            // que la puntuación acumulada vaya cuadrando partido a partido.
+            runningTarget += (m.points ?? 0) + (m.cardNotes ?? []).reduce((s, n) => s + (n.delta ?? 0), 0);
+            if (mine) runningMine += (mine.points ?? 0) + (mine.cardNotes ?? []).reduce((s, n) => s + (n.delta ?? 0), 0);
             return (
               <MatchBreakdownRow
                 key={m.matchId}
@@ -244,6 +272,26 @@ export function PlayerRow({
               />
             );
           });
+
+          // Reto/Dupla/La Afición no están atados a ningún partido concreto (se resuelven
+          // con la jornada completa), así que su efecto se añade al final de la secuencia.
+          const jornadaDelta = (cardNotes ?? []).reduce((s, n) => s + (n.delta ?? 0), 0);
+          const myJornadaDelta = (myCardNotes ?? []).reduce((s, n) => s + (n.delta ?? 0), 0);
+          if (jornadaDelta !== 0 || (!isMe && myJornadaDelta !== 0)) {
+            runningTarget += jornadaDelta;
+            if (!isMe) runningMine += myJornadaDelta;
+            rows.push(
+              <JornadaCardsRow
+                key="jornada-cards"
+                delta={jornadaDelta}
+                running={runningTarget}
+                myDelta={!isMe ? myJornadaDelta : undefined}
+                myRunning={!isMe ? runningMine : undefined}
+                showMine={!isMe}
+              />
+            );
+          }
+          return rows;
         })()}
         {dealtCard && (
           <Text variant="labelSmall" style={styles.dealtCardText}>
@@ -296,6 +344,7 @@ const styles = StyleSheet.create({
   breakdownMiss: { color: '#EF4444', opacity: 1 },
   matchCardNotes: { marginLeft: 12, gap: 1 },
   matchCardNoteText: { opacity: 0.65 },
+  jornadaCardsTitle: { opacity: 0.6, marginTop: 2 },
   dealtCardText: { opacity: 0.6, marginTop: 6, fontStyle: 'italic' },
   pointsPrimary: { fontWeight: '700' },
   pointsSecondary: { opacity: 0.45, marginBottom: 2 },
